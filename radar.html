@@ -68,7 +68,7 @@ h2{font-size:14px;margin:14px 0 6px;color:#4dff88;font-weight:600;border-bottom:
 var HOME = {lat: 32.07, lon: 34.82, name: 'רמת גן'};
 var RANGES = [25, 50, 100, 150, 200, 300, 450, 700, 1000];   // ק"מ
 var rangeIdx = 1;
-var PLANE_REFRESH = 10;            // שניות
+var PLANE_REFRESH = 15;            // שניות
 var WX_REFRESH = 600;              // שניות
 /* ===================================== */
 
@@ -233,9 +233,18 @@ function parseOpenSky(j){
   return out;
 }
 
+// מקורות הנתונים לא מאפשרים קריאה ישירה מדף אינטרנט, לכן עוברים דרך "ממסר" ציבורי
+function upLol(p){ return 'https://api.adsb.lol/v2/point/'+p.lat+'/'+p.lon+'/'+p.nm; }
+function upFi(p){ return 'https://opendata.adsb.fi/api/v3/lat/'+p.lat+'/lon/'+p.lon+'/dist/'+p.nm; }
+function viaAll(u){ return 'https://api.allorigins.win/raw?disableCache=true&url='+encodeURIComponent(u); }
+function viaTabs(u){ return 'https://api.codetabs.com/v1/proxy/?quest='+encodeURIComponent(u); }
+function direct(u){ return u; }
 var V2 = [
- {name:'adsb.lol', url:'https://api.adsb.lol/v2/point/'},
- {name:'airplanes.live', url:'https://api.airplanes.live/v2/point/'}
+ {name:'adsb.lol', up:upLol, via:viaAll},
+ {name:'adsb.lol', up:upLol, via:viaTabs},
+ {name:'adsb.fi', up:upFi, via:viaAll},
+ {name:'adsb.fi', up:upFi, via:viaTabs},
+ {name:'adsb.lol', up:upLol, via:direct}
 ];
 var baseIdx = 0, loadGen = 0, loadTimer = null;
 
@@ -256,7 +265,7 @@ function queryPoints(km){
 function loadPlanes(){
   var gen = ++loadGen, km = RANGES[rangeIdx], pts = queryPoints(km);
   if(loadTimer){ clearTimeout(loadTimer); loadTimer = null; }
-  var every = pts.length === 1 ? PLANE_REFRESH : (pts.length <= 7 ? 30 : 60);
+  var every = pts.length === 1 ? PLANE_REFRESH : (pts.length <= 7 ? 45 : 90);
   function again(sec){ if(gen === loadGen) loadTimer = setTimeout(loadPlanes, sec*1000); }
   function finish(list, name){
     if(gen !== loadGen) return;
@@ -270,7 +279,7 @@ function loadPlanes(){
       function(msg){ if(gen !== loadGen) return; planeErr = msg || lastMsg; renderStatus(); again(30); });
   }
   function tryBase(n){
-    if(n >= V2.length){ openSky(''); return; }
+    if(n >= V2.length){ if(gen === loadGen){ planeErr = 'המקורות לא ענו'; renderStatus(); again(30); } return; }
     var b = V2[(baseIdx+n) % V2.length], map = {}, ok = 0, i = 0;
     function next(){
       if(gen !== loadGen) return;
@@ -281,10 +290,10 @@ function loadPlanes(){
         finish(list, b.name); again(every); return;
       }
       var p = pts[i++];
-      getJSON(b.url + p.lat + '/' + p.lon + '/' + p.nm, function(j){
+      getJSON(b.via(b.up(p)), function(j){
         var a = parseV2(j), q; ok++;
         for(q=0;q<a.length;q++) map[a[q].hex || (a[q].lat+','+a[q].lon)] = a[q];
-        setTimeout(next, pts.length>1 ? 1100 : 0);
+        setTimeout(next, pts.length>1 ? 1500 : 0);
       }, function(){
         if(i === 1 && ok === 0){ tryBase(n+1); return; }   // הנקודה הראשונה נכשלה – עוברים למקור הבא
         setTimeout(next, 1100);
@@ -314,7 +323,7 @@ var wxTime = 0, wxErr = '';
 function renderStatus(){
   var h = '';
   if(planeErr) h += 'לא התקבלו נתוני מטוסים ('+planeErr+'). מנסה שוב…<br>';
-  if((planeErr && planeErr.indexOf('רשת')>=0) || (wxErr && wxErr.indexOf('רשת')>=0)) h += 'אם הדף פתוח בתוך אפליקציית קלוד – שם אין גישה לנתונים חיים. צריך לפתוח אותו מכתובת אינטרנט בדפדפן רגיל.<br>';
+  if(wxErr && wxErr.indexOf('רשת')>=0) h += 'אם הדף פתוח בתוך אפליקציית קלוד – שם אין גישה לנתונים חיים. צריך לפתוח אותו מכתובת אינטרנט בדפדפן רגיל.<br>';
   else if(lastPlanes){ var d = new Date(lastPlanes); h += 'מטוסים: עודכן ב־'+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())+'<br><span dir="ltr">'+sourceName+'</span><br>'; }
   if(wxErr) h += 'לא התקבל מזג אוויר ('+wxErr+')';
   else if(wxTime){ var w = new Date(wxTime); h += 'מזג אוויר: עודכן ב־'+pad(w.getHours())+':'+pad(w.getMinutes())+'<br><span dir="ltr">Open-Meteo</span>'; }
@@ -347,7 +356,8 @@ function loadWx(){
      ['לחות', r(c.relative_humidity_2m)+'%'], ['נקודת טל', r(c.dew_point_2m)+'°'],
      ['לחץ', r(c.pressure_msl)+' hPa'], ['עננות', r(c.cloud_cover)+'%'],
      ['משקעים', r(c.precipitation,1)+' מ"מ'], ['סיכוי לגשם היום', r(d0('precipitation_probability_max'))+'%'],
-     ['מקסימום / מינימום', r(d0('temperature_2m_max'))+'° / '+r(d0('temperature_2m_min'))+'°'], ['קרינה (UV)', r(d0('uv_index_max'),1)],
+     ['מקסימום היום', r(d0('temperature_2m_max'))+'°'], ['מינימום היום', r(d0('temperature_2m_min'))+'°'],
+     ['קרינה (UV)', r(d0('uv_index_max'),1)], ['גרסה', '3'],
      ['זריחה', hhmm(d0('sunrise'))], ['שקיעה', hhmm(d0('sunset'))]
     ], h = '', i;
     for(i=0;i<cells.length;i++) h += '<div class="cell"><div class="k">'+cells[i][0]+'</div><div class="v">'+cells[i][1]+'</div></div>';
