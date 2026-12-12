@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>מכ"ם מטוסים ומזג אוויר</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<style>
+html,body{margin:0;padding:0;height:100%;background:#020a05;color:#b9ffd0;font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif;overflow:hidden}
+#wrap{display:-webkit-flex;display:flex;height:100%;width:100%;-webkit-flex-direction:row-reverse;flex-direction:row-reverse}
+#radarBox{-webkit-flex:0 0 auto;flex:0 0 auto;position:relative}
+#panel{-webkit-flex:1 1 auto;flex:1 1 auto;padding:12px 14px;overflow-y:auto;box-sizing:border-box;border-right:1px solid #0d3a1c}
+canvas{display:block}
+h2{font-size:14px;margin:14px 0 6px;color:#4dff88;font-weight:600;border-bottom:1px solid #0d3a1c;padding-bottom:4px}
+#clock{font-size:34px;font-weight:300;color:#eafff0;line-height:1}
+#date{font-size:13px;color:#6fbf88;margin-top:4px}
+#wxTop{display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;margin-top:6px}
+#temp{font-size:48px;font-weight:200;color:#eafff0;line-height:1}
+#wxDesc{font-size:16px;margin-right:12px}
+#feels{font-size:12px;color:#6fbf88}
+.grid{overflow:hidden;margin-top:6px}
+.cell{float:right;width:50%;box-sizing:border-box;padding:5px 0}
+.cell .k{font-size:11px;color:#6fbf88}
+.cell .v{font-size:17px;color:#eafff0}
+#list .row{direction:ltr;text-align:left;font-family:Menlo,Consolas,monospace;font-size:13px;padding:4px 0;border-bottom:1px dotted #0d3a1c;white-space:nowrap;overflow:hidden}
+#list .cs{color:#eafff0;font-weight:bold;display:inline-block;width:78px}
+#list .ty{color:#6fbf88;display:inline-block;width:46px}
+#status{font-size:11px;color:#6fbf88;margin-top:10px;line-height:1.5}
+#btns{position:absolute;bottom:8px;right:8px}
+#rangeLbl{color:#4dff88;font-size:13px;margin-left:6px}
+#btns button{background:rgba(2,20,10,.8);color:#4dff88;border:1px solid #1c6b38;border-radius:6px;font-size:14px;padding:7px 12px;margin-left:6px}
+@media (orientation:portrait){
+ #wrap{-webkit-flex-direction:column;flex-direction:column}
+ #panel{border-right:none;border-top:1px solid #0d3a1c}
+}
+</style>
+</head>
+<body>
+<div id="wrap">
+ <div id="radarBox">
+  <canvas id="c" dir="ltr"></canvas>
+  <div id="btns">
+   <button id="bMinus">−</button><span id="rangeLbl"></span><button id="bPlus">+</button>
+   <button id="bFull">מסך מלא</button>
+  </div>
+ </div>
+ <div id="panel">
+  <div id="clock">--:--</div>
+  <div id="date"></div>
+
+  <h2>מזג אוויר עכשיו – רמת גן</h2>
+  <div id="wxTop">
+   <div id="temp">--°</div>
+   <div id="wxDesc"><div id="desc">טוען…</div><div id="feels"></div></div>
+  </div>
+  <div class="grid" id="wxGrid"></div>
+
+  <h2>מטוסים קרובים</h2>
+  <div id="list"></div>
+  <div id="status"></div>
+ </div>
+</div>
+
+<script>
+/* ====== הגדרות – אפשר לשנות כאן ====== */
+var HOME = {lat: 32.07, lon: 34.82, name: 'רמת גן'};
+var RANGES = [25, 50, 100, 150, 200, 300, 450, 700, 1000];   // ק"מ
+var rangeIdx = 1;
+var PLANE_REFRESH = 10;            // שניות
+var WX_REFRESH = 600;              // שניות
+/* ===================================== */
+
+var AIRPORTS = [
+ {n:'LLBG', lat:32.0114, lon:34.8867},
+ {n:'LLHZ', lat:32.1806, lon:34.8347},
+ {n:'LLHA', lat:32.8094, lon:35.0431},
+ {n:'LLER', lat:29.7236, lon:35.0114},
+ {n:'OLBA', lat:33.8209, lon:35.4884},
+ {n:'OJAI', lat:31.7226, lon:35.9932},
+ {n:'LCLK', lat:34.8751, lon:33.6249},
+ {n:'HECA', lat:30.1219, lon:31.4056},
+ {n:'HESH', lat:27.9773, lon:34.3950},
+ {n:'LTAI', lat:36.8987, lon:30.8005}
+];
+var COAST = [[33.09,35.10],[32.92,35.07],[32.83,34.97],[32.50,34.89],[32.33,34.85],[32.16,34.80],[32.08,34.76],[31.80,34.63],[31.67,34.55],[31.50,34.43],[31.25,34.25],[31.05,33.80]];
+
+var cv = document.getElementById('c'), ctx = cv.getContext('2d');
+var size = 300, dpr = window.devicePixelRatio || 1;
+var planes = [], sourceName = '', lastPlanes = 0, planeErr = '';
+var sweep = 0;
+
+function $(id){return document.getElementById(id);}
+function pad(n){return (n<10?'0':'')+n;}
+
+function layout(){
+  var w = window.innerWidth, h = window.innerHeight;
+  var portrait = h > w;
+  size = portrait ? Math.min(w, Math.round(h*0.6)) : Math.min(h, Math.round(w*0.68));
+  $('radarBox').style.width = size+'px';
+  $('radarBox').style.height = size+'px';
+  cv.style.width = size+'px'; cv.style.height = size+'px';
+  cv.width = Math.round(size*dpr); cv.height = Math.round(size*dpr);
+}
+window.addEventListener('resize', layout);
+window.addEventListener('orientationchange', function(){setTimeout(layout,300);});
+layout();
+
+function toXY(lat, lon){
+  var R = size/2 - 14, km = RANGES[rangeIdx];
+  var dx = (lon-HOME.lon)*111.32*Math.cos(HOME.lat*Math.PI/180);
+  var dy = (lat-HOME.lat)*110.57;
+  return {x: size/2 + dx/km*R, y: size/2 - dy/km*R, d: Math.sqrt(dx*dx+dy*dy)};
+}
+
+function draw(){
+  var R = size/2 - 14, cx = size/2, cy = size/2, i, p, km = RANGES[rangeIdx];
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle = '#020a05'; ctx.fillRect(0,0,size,size);
+
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx,cy,R,0,Math.PI*2); ctx.clip();
+  ctx.fillStyle = '#03140a'; ctx.fillRect(0,0,size,size);
+
+  // קו חוף
+  ctx.strokeStyle = 'rgba(77,255,136,.35)'; ctx.lineWidth = 1.5; ctx.beginPath();
+  for(i=0;i<COAST.length;i++){ p = toXY(COAST[i][0],COAST[i][1]); if(i===0) ctx.moveTo(p.x,p.y); else ctx.lineTo(p.x,p.y); }
+  ctx.stroke();
+
+  // טבעות
+  ctx.strokeStyle = 'rgba(77,255,136,.22)'; ctx.lineWidth = 1;
+  ctx.fillStyle = 'rgba(77,255,136,.55)'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+  for(i=1;i<=4;i++){
+    ctx.beginPath(); ctx.arc(cx,cy,R*i/4,0,Math.PI*2); ctx.stroke();
+    if(i<4) ctx.fillText(Math.round(km*i/4)+' km', cx, cy - R*i/4 + 12);
+  }
+  ctx.beginPath(); ctx.moveTo(cx-R,cy); ctx.lineTo(cx+R,cy); ctx.moveTo(cx,cy-R); ctx.lineTo(cx,cy+R); ctx.stroke();
+
+  // קרן מסתובבת
+  for(i=0;i<40;i++){
+    var a = sweep - i*0.02;
+    ctx.strokeStyle = 'rgba(77,255,136,'+(0.30*(1-i/40)).toFixed(3)+')';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx,cy); ctx.lineTo(cx+Math.sin(a)*R, cy-Math.cos(a)*R); ctx.stroke();
+  }
+
+  // שדות תעופה
+  ctx.font = '10px sans-serif'; ctx.textAlign = 'left';
+  for(i=0;i<AIRPORTS.length;i++){
+    p = toXY(AIRPORTS[i].lat, AIRPORTS[i].lon);
+    if(p.d > km) continue;
+    ctx.strokeStyle = '#ffd24d'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(p.x-3,p.y-3,6,6);
+    ctx.fillStyle = '#ffd24d'; ctx.fillText(AIRPORTS[i].n, p.x+6, p.y+3);
+  }
+
+  // מטוסים
+  for(i=0;i<planes.length;i++){
+    var pl = planes[i]; p = toXY(pl.lat, pl.lon);
+    if(p.d > km) continue;
+    var col = pl.ground ? '#6fbf88' : '#eafff0';
+    ctx.fillStyle = col; ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.arc(p.x,p.y,3.5,0,Math.PI*2); ctx.fill();
+    if(pl.track !== null){
+      var t = pl.track*Math.PI/180;
+      ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(p.x+Math.sin(t)*14, p.y-Math.cos(t)*14); ctx.stroke();
+    }
+    ctx.font = 'bold 11px Menlo,Consolas,monospace'; ctx.textAlign = 'left';
+    ctx.fillText(pl.cs || pl.hex, p.x+7, p.y-4);
+    ctx.font = '10px Menlo,Consolas,monospace'; ctx.fillStyle = '#4dff88';
+    ctx.fillText((pl.ground ? 'GND' : (pl.alt!==null ? pl.alt+' ft' : '')) + (pl.gs!==null ? '  '+pl.gs+' kt' : ''), p.x+7, p.y+8);
+  }
+  ctx.restore();
+
+  // מסגרת וצפון
+  ctx.strokeStyle = '#1c6b38'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx,cy,R,0,Math.PI*2); ctx.stroke();
+  ctx.fillStyle = '#4dff88'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('N', cx, 11);
+  ctx.fillStyle = '#4dff88'; ctx.beginPath(); ctx.arc(cx,cy,3,0,Math.PI*2); ctx.fill();
+}
+
+var lastT = 0;
+function tick(t){
+  if(!lastT) lastT = t;
+  sweep += (t-lastT)/1000 * (Math.PI*2/6); lastT = t;
+  if(sweep > Math.PI*2) sweep -= Math.PI*2;
+  draw();
+  (window.requestAnimationFrame || function(f){setTimeout(function(){f(Date.now());},50);})(tick);
+}
+tick(0);
+
+/* ---------- רשת ---------- */
+function getJSON(url, ok, fail){
+  var x = new XMLHttpRequest(), done = false;
+  x.open('GET', url, true); x.timeout = 12000;
+  x.onreadystatechange = function(){
+    if(x.readyState !== 4 || done) return; done = true;
+    if(x.status >= 200 && x.status < 300){
+      var j; try{ j = JSON.parse(x.responseText); }catch(e){ fail('תשובה לא תקינה'); return; }
+      ok(j);
+    } else fail(x.status === 0 ? 'אין גישה לרשת' : 'שגיאה '+x.status);
+  };
+  x.ontimeout = function(){ if(!done){done=true; fail('אין תשובה');} };
+  x.onerror = function(){ if(!done){done=true; fail('אין גישה לרשת');} };
+  x.send();
+}
+
+function num(v){ return (typeof v === 'number' && isFinite(v)) ? v : null; }
+
+function parseV2(j){
+  var out = [], a = j.ac || j.aircraft || [], i, p;
+  for(i=0;i<a.length;i++){
+    p = a[i]; if(num(p.lat)===null || num(p.lon)===null) continue;
+    out.push({hex:(p.hex||'').toUpperCase(), cs:(p.flight||'').replace(/\s+$/,''), type:p.t||'', reg:p.r||'',
+      lat:p.lat, lon:p.lon, ground:p.alt_baro==='ground',
+      alt: num(p.alt_baro)!==null ? Math.round(p.alt_baro/100)*100 : null,
+      gs: num(p.gs)!==null ? Math.round(p.gs) : null,
+      track: num(p.track)});
+  }
+  return out;
+}
+function parseOpenSky(j){
+  var out = [], a = j.states || [], i, s;
+  for(i=0;i<a.length;i++){
+    s = a[i]; if(num(s[5])===null || num(s[6])===null) continue;
+    out.push({hex:(s[0]||'').toUpperCase(), cs:(s[1]||'').replace(/\s+$/,''), type:'', reg:'',
+      lat:s[6], lon:s[5], ground:!!s[8],
+      alt: num(s[7])!==null ? Math.round(s[7]*3.28084/100)*100 : null,
+      gs: num(s[9])!==null ? Math.round(s[9]*1.94384) : null,
+      track: num(s[10])});
+  }
+  return out;
+}
+
+var V2 = [
+ {name:'adsb.lol', url:'https://api.adsb.lol/v2/point/'},
+ {name:'airplanes.live', url:'https://api.airplanes.live/v2/point/'}
+];
+var baseIdx = 0, loadGen = 0, loadTimer = null;
+
+function offsetPt(d, brg){
+  var b = brg*Math.PI/180, lat = HOME.lat + d*Math.cos(b)/110.57;
+  return {lat: +lat.toFixed(3), lon: +(HOME.lon + d*Math.sin(b)/(111.32*Math.cos(lat*Math.PI/180))).toFixed(3), nm: 250};
+}
+// לטווח גדול מ-450 ק"מ שואלים כמה נקודות ומחברים את התוצאות
+function queryPoints(km){
+  var pts = [], i;
+  if(km <= 450){ pts.push({lat:HOME.lat, lon:HOME.lon, nm: Math.min(250, Math.ceil(km/1.852)+5)}); return pts; }
+  pts.push({lat:HOME.lat, lon:HOME.lon, nm:250});
+  if(km <= 700){ for(i=0;i<6;i++) pts.push(offsetPt(520, i*60)); }
+  else { for(i=0;i<6;i++) pts.push(offsetPt(500, i*60)); for(i=0;i<12;i++) pts.push(offsetPt(900, i*30+15)); }
+  return pts;
+}
+
+function loadPlanes(){
+  var gen = ++loadGen, km = RANGES[rangeIdx], pts = queryPoints(km);
+  if(loadTimer){ clearTimeout(loadTimer); loadTimer = null; }
+  var every = pts.length === 1 ? PLANE_REFRESH : (pts.length <= 7 ? 30 : 60);
+  function again(sec){ if(gen === loadGen) loadTimer = setTimeout(loadPlanes, sec*1000); }
+  function finish(list, name){
+    if(gen !== loadGen) return;
+    planes = list; sourceName = name + (pts.length>1 ? ' ×'+pts.length : ''); lastPlanes = Date.now(); planeErr = '';
+    renderList(); renderStatus();
+  }
+  function openSky(lastMsg){
+    var dLat = km/110.57, dLon = km/(111.32*Math.cos(HOME.lat*Math.PI/180));
+    var u = 'https://opensky-network.org/api/states/all?lamin='+(HOME.lat-dLat).toFixed(3)+'&lamax='+(HOME.lat+dLat).toFixed(3)+'&lomin='+(HOME.lon-dLon).toFixed(3)+'&lomax='+(HOME.lon+dLon).toFixed(3);
+    getJSON(u, function(j){ finish(parseOpenSky(j), 'OpenSky'); again(120); },
+      function(msg){ if(gen !== loadGen) return; planeErr = msg || lastMsg; renderStatus(); again(30); });
+  }
+  function tryBase(n){
+    if(n >= V2.length){ openSky(''); return; }
+    var b = V2[(baseIdx+n) % V2.length], map = {}, ok = 0, i = 0;
+    function next(){
+      if(gen !== loadGen) return;
+      if(i >= pts.length){
+        if(ok === 0){ tryBase(n+1); return; }
+        baseIdx = (baseIdx+n) % V2.length;
+        var list = [], k; for(k in map) if(map.hasOwnProperty(k)) list.push(map[k]);
+        finish(list, b.name); again(every); return;
+      }
+      var p = pts[i++];
+      getJSON(b.url + p.lat + '/' + p.lon + '/' + p.nm, function(j){
+        var a = parseV2(j), q; ok++;
+        for(q=0;q<a.length;q++) map[a[q].hex || (a[q].lat+','+a[q].lon)] = a[q];
+        setTimeout(next, pts.length>1 ? 1100 : 0);
+      }, function(){
+        if(i === 1 && ok === 0){ tryBase(n+1); return; }   // הנקודה הראשונה נכשלה – עוברים למקור הבא
+        setTimeout(next, 1100);
+      });
+    }
+    next();
+  }
+  tryBase(0);
+}
+
+function renderList(){
+  var a = [], i, p, km = RANGES[rangeIdx];
+  for(i=0;i<planes.length;i++){ p = toXY(planes[i].lat, planes[i].lon); if(p.d <= km) a.push({p:planes[i], d:p.d}); }
+  a.sort(function(x,y){return x.d-y.d;});
+  var h = '';
+  for(i=0;i<a.length && i<8;i++){
+    p = a[i].p;
+    h += '<div class="row"><span class="cs">'+esc(p.cs||p.hex)+'</span><span class="ty">'+esc(p.type||'')+'</span>'+
+         (p.ground ? 'GND' : (p.alt!==null ? p.alt+' ft' : '—'))+' · '+(p.gs!==null ? p.gs+' kt' : '—')+' · '+Math.round(a[i].d)+' km</div>';
+  }
+  $('list').innerHTML = h || '<div class="row" style="direction:rtl;text-align:right;font-family:inherit">אין כרגע מטוסים בטווח</div>';
+  $('rangeLbl').innerHTML = 'טווח ' + km + ' ק"מ';
+}
+function esc(s){ return String(s).replace(/[&<>"]/g, function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+
+var wxTime = 0, wxErr = '';
+function renderStatus(){
+  var h = '';
+  if(planeErr) h += 'לא התקבלו נתוני מטוסים ('+planeErr+'). מנסה שוב…<br>';
+  if((planeErr && planeErr.indexOf('רשת')>=0) || (wxErr && wxErr.indexOf('רשת')>=0)) h += 'אם הדף פתוח בתוך אפליקציית קלוד – שם אין גישה לנתונים חיים. צריך לפתוח אותו מכתובת אינטרנט בדפדפן רגיל.<br>';
+  else if(lastPlanes){ var d = new Date(lastPlanes); h += 'מטוסים: עודכן ב־'+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())+'<br><span dir="ltr">'+sourceName+'</span><br>'; }
+  if(wxErr) h += 'לא התקבל מזג אוויר ('+wxErr+')';
+  else if(wxTime){ var w = new Date(wxTime); h += 'מזג אוויר: עודכן ב־'+pad(w.getHours())+':'+pad(w.getMinutes())+'<br><span dir="ltr">Open-Meteo</span>'; }
+  $('status').innerHTML = h;
+}
+
+/* ---------- מזג אוויר ---------- */
+var WMO = {0:'בהיר',1:'בהיר ברובו',2:'מעונן חלקית',3:'מעונן',45:'ערפל',48:'ערפל קופא',51:'טפטוף קל',53:'טפטוף',55:'טפטוף חזק',56:'טפטוף קופא',57:'טפטוף קופא',
+ 61:'גשם קל',63:'גשם',65:'גשם חזק',66:'גשם קופא',67:'גשם קופא',71:'שלג קל',73:'שלג',75:'שלג כבד',77:'גרגירי שלג',80:'ממטרים קלים',81:'ממטרים',82:'ממטרים עזים',
+ 85:'ממטרי שלג',86:'ממטרי שלג',95:'סופת רעמים',96:'סופת רעמים עם ברד',99:'סופת רעמים עם ברד'};
+var DIRS = ['צפון','צפון־מזרח','מזרח','דרום־מזרח','דרום','דרום־מערב','מערב','צפון־מערב'];
+function r(v, d){ if(num(v)===null) return '—'; var m = Math.pow(10,d||0); return Math.round(v*m)/m; }
+function hhmm(s){ return s && s.length>=16 ? s.substr(11,5) : '—'; }
+
+function loadWx(){
+  var u = 'https://api.open-meteo.com/v1/forecast?latitude='+HOME.lat+'&longitude='+HOME.lon+
+   '&current=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility'+
+   '&daily=sunrise,sunset,temperature_2m_max,temperature_2m_min,uv_index_max,precipitation_probability_max&wind_speed_unit=kn&timezone=auto&forecast_days=1';
+  getJSON(u, function(j){
+    var c = j.current || {}, d = j.daily || {};
+    function d0(k){ return d[k] && d[k].length ? d[k][0] : null; }
+    $('temp').innerHTML = r(c.temperature_2m)+'°';
+    $('desc').innerHTML = WMO[c.weather_code] || '—';
+    $('feels').innerHTML = 'מרגיש כמו '+r(c.apparent_temperature)+'°';
+    var wd = num(c.wind_direction_10m), dirTxt = wd===null ? '—' : DIRS[Math.round(wd/45)%8]+' ('+pad(Math.round(wd)).toString()+'°)';
+    var vis = num(c.visibility)===null ? '—' : (c.visibility>=10000 ? '10+ ק"מ' : r(c.visibility/1000,1)+' ק"מ');
+    var cells = [
+     ['רוח', r(c.wind_speed_10m)+' קשר'], ['כיוון רוח', dirTxt],
+     ['משבים', r(c.wind_gusts_10m)+' קשר'], ['ראות', vis],
+     ['לחות', r(c.relative_humidity_2m)+'%'], ['נקודת טל', r(c.dew_point_2m)+'°'],
+     ['לחץ', r(c.pressure_msl)+' hPa'], ['עננות', r(c.cloud_cover)+'%'],
+     ['משקעים', r(c.precipitation,1)+' מ"מ'], ['סיכוי לגשם היום', r(d0('precipitation_probability_max'))+'%'],
+     ['מקסימום / מינימום', r(d0('temperature_2m_max'))+'° / '+r(d0('temperature_2m_min'))+'°'], ['קרינה (UV)', r(d0('uv_index_max'),1)],
+     ['זריחה', hhmm(d0('sunrise'))], ['שקיעה', hhmm(d0('sunset'))]
+    ], h = '', i;
+    for(i=0;i<cells.length;i++) h += '<div class="cell"><div class="k">'+cells[i][0]+'</div><div class="v">'+cells[i][1]+'</div></div>';
+    $('wxGrid').innerHTML = h;
+    wxTime = Date.now(); wxErr = ''; renderStatus();
+  }, function(msg){ wxErr = msg; renderStatus(); });
+}
+
+/* ---------- שעון וכפתורים ---------- */
+var DAYS = ['ראשון','שני','שלישי','רביעי','חמישי','שישי','שבת'];
+function clock(){
+  var d = new Date();
+  $('clock').innerHTML = pad(d.getHours())+':'+pad(d.getMinutes());
+  $('date').innerHTML = 'יום '+DAYS[d.getDay()]+', '+d.getDate()+'.'+(d.getMonth()+1)+'.'+d.getFullYear();
+}
+setInterval(clock, 5000); clock();
+
+function setRange(d){ var n = rangeIdx + d; if(n<0 || n>=RANGES.length) return; rangeIdx = n; try{localStorage.setItem('radarRange', rangeIdx);}catch(e){} renderList(); loadPlanes(); }
+$('bPlus').onclick = function(){ setRange(1); };
+$('bMinus').onclick = function(){ setRange(-1); };
+try{ var sv = parseInt(localStorage.getItem('radarRange'),10); if(sv>=0 && sv<RANGES.length) rangeIdx = sv; }catch(e){}
+
+$('bFull').onclick = function(){
+  var el = document.documentElement, f = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen;
+  if(document.fullscreenElement || document.webkitFullscreenElement){ (document.exitFullscreen || document.webkitExitFullscreen).call(document); }
+  else if(f){ try{ f.call(el); }catch(e){} }
+  keepAwake();
+};
+
+// מניעת כיבוי מסך (בדפדפנים שתומכים)
+function keepAwake(){
+  try{ if(navigator.wakeLock && navigator.wakeLock.request) navigator.wakeLock.request('screen')['catch'](function(){}); }catch(e){}
+}
+keepAwake();
+document.addEventListener('visibilitychange', function(){ if(!document.hidden) keepAwake(); });
+
+renderList();
+loadPlanes();
+loadWx(); setInterval(loadWx, WX_REFRESH*1000);
+</script>
+</body>
+</html>
