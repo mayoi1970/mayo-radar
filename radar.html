@@ -88,7 +88,7 @@ var COAST = [[33.09,35.10],[32.92,35.07],[32.83,34.97],[32.50,34.89],[32.33,34.8
 
 var cv = document.getElementById('c'), ctx = cv.getContext('2d');
 var size = 300, dpr = window.devicePixelRatio || 1;
-var planes = [], sourceName = '', lastPlanes = 0, planeErr = '';
+var planes = [], sourceName = '', lastPlanes = 0, planeErr = '', tryingName = '';
 var sweep = 0;
 
 function $(id){return document.getElementById(id);}
@@ -209,7 +209,8 @@ function getJSON(url, ok, fail){
 function num(v){ return (typeof v === 'number' && isFinite(v)) ? v : null; }
 
 function parseV2(j){
-  var out = [], a = j.ac || j.aircraft || [], i, p;
+  var out = [], a = j && (j.ac || j.aircraft), i, p;
+  if(!a || typeof a.length !== 'number') return null;   // תשובה בלי רשימת מטוסים = כישלון
   for(i=0;i<a.length;i++){
     p = a[i]; if(num(p.lat)===null || num(p.lon)===null) continue;
     out.push({hex:(p.hex||'').toUpperCase(), cs:(p.flight||'').replace(/\s+$/,''), type:p.t||'', reg:p.r||'',
@@ -240,11 +241,11 @@ function viaAll(u){ return 'https://api.allorigins.win/raw?disableCache=true&url
 function viaTabs(u){ return 'https://api.codetabs.com/v1/proxy/?quest='+encodeURIComponent(u); }
 function direct(u){ return u; }
 var V2 = [
- {name:'adsb.lol', up:upLol, via:viaAll},
- {name:'adsb.lol', up:upLol, via:viaTabs},
- {name:'adsb.fi', up:upFi, via:viaAll},
- {name:'adsb.fi', up:upFi, via:viaTabs},
- {name:'adsb.lol', up:upLol, via:direct}
+ {name:'adsb.lol', label:'(A)', up:upLol, via:viaAll},
+ {name:'adsb.lol', label:'(C)', up:upLol, via:viaTabs},
+ {name:'adsb.fi', label:'(A)', up:upFi, via:viaAll},
+ {name:'adsb.fi', label:'(C)', up:upFi, via:viaTabs},
+ {name:'adsb.lol', label:'(D)', up:upLol, via:direct}
 ];
 var baseIdx = 0, loadGen = 0, loadTimer = null;
 
@@ -269,7 +270,7 @@ function loadPlanes(){
   function again(sec){ if(gen === loadGen) loadTimer = setTimeout(loadPlanes, sec*1000); }
   function finish(list, name){
     if(gen !== loadGen) return;
-    planes = list; sourceName = name + (pts.length>1 ? ' ×'+pts.length : ''); lastPlanes = Date.now(); planeErr = '';
+    planes = list; sourceName = name; lastPlanes = Date.now(); planeErr = '';
     renderList(); renderStatus();
   }
   function openSky(lastMsg){
@@ -279,20 +280,24 @@ function loadPlanes(){
       function(msg){ if(gen !== loadGen) return; planeErr = msg || lastMsg; renderStatus(); again(30); });
   }
   function tryBase(n){
-    if(n >= V2.length){ if(gen === loadGen){ planeErr = 'המקורות לא ענו'; renderStatus(); again(30); } return; }
+    if(n >= V2.length){ if(gen === loadGen){ planeErr = 'המקורות לא ענו'; renderList(); renderStatus(); again(30); } return; }
     var b = V2[(baseIdx+n) % V2.length], map = {}, ok = 0, i = 0;
+    tryingName = b.name + ' ' + b.label; if(!lastPlanes){ renderList(); renderStatus(); }
     function next(){
       if(gen !== loadGen) return;
       if(i >= pts.length){
         if(ok === 0){ tryBase(n+1); return; }
         baseIdx = (baseIdx+n) % V2.length;
         var list = [], k; for(k in map) if(map.hasOwnProperty(k)) list.push(map[k]);
-        finish(list, b.name); again(every); return;
+        finish(list, b.name + ' ' + b.label); again(every); return;
       }
       var p = pts[i++];
       getJSON(b.via(b.up(p)), function(j){
-        var a = parseV2(j), q; ok++;
+        var a = parseV2(j), q;
+        if(a === null){ if(i === 1 && ok === 0){ tryBase(n+1); return; } setTimeout(next, 1500); return; }
+        ok++;
         for(q=0;q<a.length;q++) map[a[q].hex || (a[q].lat+','+a[q].lon)] = a[q];
+        if(i < pts.length){ var part = [], k2; for(k2 in map) if(map.hasOwnProperty(k2)) part.push(map[k2]); finish(part, b.name + ' ' + b.label); }
         setTimeout(next, pts.length>1 ? 1500 : 0);
       }, function(){
         if(i === 1 && ok === 0){ tryBase(n+1); return; }   // הנקודה הראשונה נכשלה – עוברים למקור הבא
@@ -314,7 +319,7 @@ function renderList(){
     h += '<div class="row"><span class="cs">'+esc(p.cs||p.hex)+'</span><span class="ty">'+esc(p.type||'')+'</span>'+
          (p.ground ? 'GND' : (p.alt!==null ? p.alt+' ft' : '—'))+' · '+(p.gs!==null ? p.gs+' kt' : '—')+' · '+Math.round(a[i].d)+' km</div>';
   }
-  $('list').innerHTML = h || '<div class="row" style="direction:rtl;text-align:right;font-family:inherit">אין כרגע מטוסים בטווח</div>';
+  $('list').innerHTML = h || '<div class="row" style="direction:rtl;text-align:right;font-family:inherit">'+(lastPlanes ? 'אין כרגע מטוסים בטווח' : (planeErr ? 'נתוני המטוסים לא התקבלו' : 'טוען נתוני מטוסים…'))+'</div>';
   $('rangeLbl').innerHTML = 'טווח ' + km + ' ק"מ';
 }
 function esc(s){ return String(s).replace(/[&<>"]/g, function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
@@ -323,8 +328,9 @@ var wxTime = 0, wxErr = '';
 function renderStatus(){
   var h = '';
   if(planeErr) h += 'לא התקבלו נתוני מטוסים ('+planeErr+'). מנסה שוב…<br>';
+  else if(!lastPlanes) h += 'מנסה מקור:<br><span dir="ltr">'+tryingName+'</span><br>';
   if(wxErr && wxErr.indexOf('רשת')>=0) h += 'אם הדף פתוח בתוך אפליקציית קלוד – שם אין גישה לנתונים חיים. צריך לפתוח אותו מכתובת אינטרנט בדפדפן רגיל.<br>';
-  else if(lastPlanes){ var d = new Date(lastPlanes); h += 'מטוסים: עודכן ב־'+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())+'<br><span dir="ltr">'+sourceName+'</span><br>'; }
+  else if(lastPlanes){ var d = new Date(lastPlanes); h += 'מטוסים: התקבלו '+planes.length+', עודכן ב־'+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())+'<br><span dir="ltr">'+sourceName+'</span><br>'; }
   if(wxErr) h += 'לא התקבל מזג אוויר ('+wxErr+')';
   else if(wxTime){ var w = new Date(wxTime); h += 'מזג אוויר: עודכן ב־'+pad(w.getHours())+':'+pad(w.getMinutes())+'<br><span dir="ltr">Open-Meteo</span>'; }
   $('status').innerHTML = h;
@@ -357,7 +363,7 @@ function loadWx(){
      ['לחץ', r(c.pressure_msl)+' hPa'], ['עננות', r(c.cloud_cover)+'%'],
      ['משקעים', r(c.precipitation,1)+' מ"מ'], ['סיכוי לגשם היום', r(d0('precipitation_probability_max'))+'%'],
      ['מקסימום היום', r(d0('temperature_2m_max'))+'°'], ['מינימום היום', r(d0('temperature_2m_min'))+'°'],
-     ['קרינה (UV)', r(d0('uv_index_max'),1)], ['גרסה', '3'],
+     ['קרינה (UV)', r(d0('uv_index_max'),1)], ['גרסה', '4'],
      ['זריחה', hhmm(d0('sunrise'))], ['שקיעה', hhmm(d0('sunset'))]
     ], h = '', i;
     for(i=0;i<cells.length;i++) h += '<div class="cell"><div class="k">'+cells[i][0]+'</div><div class="v">'+cells[i][1]+'</div></div>';
